@@ -1,4 +1,4 @@
-import { drainStream, fetchWithTimeout, normalizeChordText } from './shared.js';
+import { BlockedError, CHALLENGE_RE, drainStream, fetchWithTimeout, normalizeChordText } from './shared.js';
 
 function parseSolrResponse(text) {
     const start = text.indexOf('{');
@@ -18,7 +18,7 @@ function parseCapo(text) {
 
 export async function search(query, signal) {
     const apiUrl = `https://solr.sscdn.co/cc/h2/?q=${encodeURIComponent(query)}`;
-    const res = await fetchWithTimeout(apiUrl, { signal, headers: { Accept: 'application/json,text/plain,*/*' } });
+    const res = await fetchWithTimeout(apiUrl, { signal, headers: { Accept: 'application/json,text/plain,*/*' } }, undefined, 'cifraclub');
     const text = await res.text();
     const data = parseSolrResponse(text);
     const docs = data?.response?.docs;
@@ -43,9 +43,11 @@ export async function search(query, signal) {
 }
 
 export async function fetchChart(url, signal) {
-    const res = await fetchWithTimeout(url, { signal });
+    const res = await fetchWithTimeout(url, { signal }, undefined, 'cifraclub');
 
     let pageTitle = '';
+    let sawChallenge = false;
+    let challengeProbe = '';
     let ldJsonBuf = '';
     let inLdJson = false;
     let ldTitle = null;
@@ -93,6 +95,15 @@ export async function fetchChart(url, signal) {
         .on('title', {
             text(chunk) {
                 pageTitle += chunk.text;
+                if (!sawChallenge && CHALLENGE_RE.test(pageTitle)) sawChallenge = true;
+            }
+        })
+        .on('script', {
+            text(chunk) {
+                if (!sawChallenge && challengeProbe.length < 4096) {
+                    challengeProbe += chunk.text;
+                    if (CHALLENGE_RE.test(challengeProbe)) sawChallenge = true;
+                }
             }
         })
         .on('script[type="application/ld+json"]', {
@@ -199,6 +210,9 @@ export async function fetchChart(url, signal) {
     const rawChords = modernBuffer || fallbackBuffer;
     const chords = normalizeChordText(rawChords);
     if (!chords) {
+        if (sawChallenge) {
+            throw new BlockedError('cifraclub', 'Cifra Club returned a bot challenge page');
+        }
         throw new Error('Could not extract chords from Cifra Club page');
     }
 

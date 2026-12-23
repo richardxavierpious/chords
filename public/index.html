@@ -106,6 +106,11 @@
             <!-- View: Song Editor -->
             <section id="view-editor" class="view hidden">
                 <input type="hidden" id="editSongId">
+                <div class="editor-toolbar">
+                    <button type="button" id="editorPasteCleanBtn" class="finder-btn finder-btn-secondary editor-paste-btn">
+                        <i class="fa-solid fa-paste"></i> Paste &amp; Clean
+                    </button>
+                </div>
                 <div class="form-group">
                     <input type="text" id="editTitle" placeholder="Song Title" required>
                 </div>
@@ -146,16 +151,34 @@
                             <button type="submit" class="finder-submit-btn" aria-label="Search"><i class="fa-solid fa-arrow-right"></i></button>
                         </div>
                     </form>
-                    <div id="finderSourceFilters" class="finder-source-pills" role="tablist" aria-label="Chord sources">
-                        <button type="button" class="source-pill active" data-source="all">All</button>
-                        <button type="button" class="source-pill" data-source="ug">Ultimate Guitar</button>
-                        <button type="button" class="source-pill" data-source="cifraclub">Cifra Club</button>
+                    <div class="finder-toolbar">
+                        <button type="button" id="finderPasteCleanBtn" class="finder-btn finder-btn-primary">
+                            <i class="fa-solid fa-paste"></i> Paste &amp; Clean
+                        </button>
                     </div>
+                    <div id="finderLaunchLinks" class="finder-launch-links">
+                        <a id="launchUgLink" class="source-pill launch-pill" href="https://www.ultimate-guitar.com/" target="_blank" rel="noopener noreferrer">
+                            Search Ultimate Guitar <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                        </a>
+                        <a id="launchSongsterrLink" class="source-pill launch-pill" href="https://www.songsterr.com/" target="_blank" rel="noopener noreferrer">
+                            Search Songsterr <i class="fa-solid fa-arrow-up-right-from-square"></i>
+                        </a>
+                    </div>
+                    <details class="bookmarklet-helper">
+                        <summary><i class="fa-solid fa-bookmark"></i> Desktop Bookmarklet</summary>
+                        <p class="bookmarklet-desc">Drag this link to your bookmarks bar, then click it on any Ultimate Guitar or Cifra Club tab (or with selected text on any site) to send chords straight here:</p>
+                        <div class="bookmarklet-actions">
+                            <a id="bookmarkletLink" class="bookmarklet-link" href="#" title="Drag to bookmarks bar">Send to Chords</a>
+                            <button type="button" id="copyBookmarkletBtn" class="source-pill">
+                                <i class="fa-regular fa-copy"></i> Copy Code
+                            </button>
+                        </div>
+                    </details>
                 </div>
                 <div id="finderErrors" class="finder-errors hidden"></div>
                 <div id="finderLoading" class="finder-loading hidden">
                     <div class="spinner"></div>
-                    <p>Searching for chords...</p>
+                    <p>Searching Cifra Club...</p>
                 </div>
                 <div id="finderResults" class="finder-results">
                     <!-- Result cards injected here -->
@@ -163,11 +186,26 @@
                 <div id="finderEmpty" class="empty-state hidden">
                     <div class="empty-icon"><i class="fa-solid fa-magnifying-glass"></i></div>
                     <h3 id="finderEmptyTitle">Find chords for any song</h3>
-                    <p id="finderEmptyText">Type a song name or artist above to search.</p>
+                    <p id="finderEmptyText">Search Cifra Club above, launch Ultimate Guitar or Songsterr, or tap Paste &amp; Clean.</p>
                 </div>
             </section>
 
         </main>
+
+        <!-- Modal: Paste & Clean Fallback -->
+        <div id="pasteModal" class="action-sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pasteModalTitle">
+            <div class="action-sheet paste-modal">
+                <div id="pasteModalTitle" class="action-sheet-title">Paste &amp; Clean Chords</div>
+                <p class="paste-modal-desc">Paste copied chords from Ultimate Guitar, Cifra Club, or any website. Button clutter is stripped while chord spacing is kept aligned.</p>
+                <textarea id="pasteTextarea" class="paste-textarea" placeholder="Paste raw chords here..."></textarea>
+                <div class="paste-modal-actions">
+                    <button type="button" id="cancelPasteBtn" class="finder-btn finder-btn-secondary">Cancel</button>
+                    <button type="button" id="cleanImportBtn" class="finder-btn finder-btn-primary">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Clean &amp; Import
+                    </button>
+                </div>
+            </div>
+        </div>
 
         <!-- Action Sheet: Add Song Options -->
         <div id="addSongSheet" class="action-sheet-overlay hidden">

@@ -36,7 +36,18 @@ export function validateSourceUrl(source, rawUrl) {
     return parsed.href;
 }
 
-export async function fetchWithTimeout(url, options = {}, timeoutMs = PROVIDER_TIMEOUT_MS) {
+export class BlockedError extends Error {
+    constructor(source, message) {
+        super(message || `Upstream blocked request for ${source || 'provider'}`);
+        this.name = 'BlockedError';
+        this.blocked = true;
+        this.source = source || null;
+    }
+}
+
+export const CHALLENGE_RE = /challenge-platform|cf-challenge|__cf_chl_|just a moment\.\.\./i;
+
+export async function fetchWithTimeout(url, options = {}, timeoutMs = PROVIDER_TIMEOUT_MS, source = null) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -49,6 +60,13 @@ export async function fetchWithTimeout(url, options = {}, timeoutMs = PROVIDER_T
             },
             signal: controller.signal
         });
+        const mitigated = (res.headers.get('cf-mitigated') || '').toLowerCase();
+        if (mitigated.includes('challenge')) {
+            throw new BlockedError(source, `Upstream bot challenge (cf-mitigated) for ${source || 'source'}`);
+        }
+        if (res.status === 403 || res.status === 429 || res.status === 503) {
+            throw new BlockedError(source, `Upstream blocked request (HTTP ${res.status})`);
+        }
         if (!res.ok) {
             throw new Error(`Upstream HTTP ${res.status}`);
         }

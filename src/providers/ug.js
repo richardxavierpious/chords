@@ -1,17 +1,33 @@
-import { decodeHtmlEntities, drainStream, fetchWithTimeout, normalizeChordText } from './shared.js';
+import { BlockedError, CHALLENGE_RE, decodeHtmlEntities, drainStream, fetchWithTimeout, normalizeChordText } from './shared.js';
 
 async function extractJsStore(response) {
     let raw = null;
-    const rewriter = new HTMLRewriter().on('.js-store', {
-        element(el) {
-            if (raw === null) {
-                raw = el.getAttribute('data-content');
+    let sawChallenge = false;
+    let probe = '';
+    const rewriter = new HTMLRewriter()
+        .on('.js-store', {
+            element(el) {
+                if (raw === null) {
+                    raw = el.getAttribute('data-content');
+                }
             }
-        }
-    });
+        })
+        .on('title, script', {
+            text(chunk) {
+                if (!sawChallenge && probe.length < 4096) {
+                    probe += chunk.text;
+                    if (CHALLENGE_RE.test(probe)) sawChallenge = true;
+                }
+            }
+        });
     await drainStream(rewriter.transform(response));
     if (!raw) {
-        throw new Error('Could not locate Ultimate Guitar page data');
+        throw new BlockedError(
+            'ug',
+            sawChallenge
+                ? 'Ultimate Guitar returned a bot challenge page'
+                : 'Ultimate Guitar page data (.js-store) missing or blocked'
+        );
     }
     const jsonStr = decodeHtmlEntities(raw);
     return JSON.parse(jsonStr);
@@ -37,7 +53,7 @@ function normalizeUgContent(rawContent) {
 
 export async function search(query, signal) {
     const searchUrl = `https://www.ultimate-guitar.com/search.php?search_type=title&value=${encodeURIComponent(query)}&type=300`;
-    const res = await fetchWithTimeout(searchUrl, { signal });
+    const res = await fetchWithTimeout(searchUrl, { signal }, undefined, 'ug');
     const data = await extractJsStore(res);
     const results = data?.store?.page?.data?.results;
     if (!Array.isArray(results)) {
@@ -61,7 +77,7 @@ export async function search(query, signal) {
 }
 
 export async function fetchChart(url, signal) {
-    const res = await fetchWithTimeout(url, { signal });
+    const res = await fetchWithTimeout(url, { signal }, undefined, 'ug');
     const data = await extractJsStore(res);
     const pageData = data?.store?.page?.data || {};
     const tab = pageData.tab || {};

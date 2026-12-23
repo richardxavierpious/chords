@@ -4,7 +4,7 @@ import * as ug from './providers/ug.js';
 import { isValidSource, PROVIDER_TIMEOUT_MS, validateSourceUrl, withTimeout } from './providers/shared.js';
 
 const PROVIDERS = { songsterr, ug, cifraclub };
-const DEFAULT_SOURCES = ['ug', 'cifraclub'];
+const DEFAULT_SOURCES = ['cifraclub'];
 const SEARCH_CACHE_CONTROL = 'public, max-age=900, stale-while-revalidate=300';
 const FETCH_CACHE_CONTROL = 'public, max-age=86400, stale-while-revalidate=3600';
 
@@ -63,7 +63,8 @@ async function handleSearch(url) {
     });
 
     const results = interleaveResults(groups);
-    const cacheControl = results.length > 0 ? SEARCH_CACHE_CONTROL : 'no-store';
+    const cacheControl =
+        Object.keys(errors).length === 0 && results.length > 0 ? SEARCH_CACHE_CONTROL : 'no-store';
     return jsonResponse({ query, results, errors }, 200, cacheControl);
 }
 
@@ -85,7 +86,14 @@ async function handleFetch(url) {
         const chart = await withTimeout(signal => PROVIDERS[source].fetchChart(safeUrl, signal), PROVIDER_TIMEOUT_MS);
         return jsonResponse(chart, 200, FETCH_CACHE_CONTROL);
     } catch (err) {
-        return jsonResponse({ error: err?.message || 'Failed to fetch chord chart' }, 502);
+        if (err?.blocked) {
+            return jsonResponse(
+                { error: err.message, blocked: true, source: err.source || source },
+                502,
+                'no-store'
+            );
+        }
+        return jsonResponse({ error: err?.message || 'Failed to fetch chord chart' }, 502, 'no-store');
     }
 }
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chord-tracker-v3.0';
+const CACHE_NAME = 'chord-tracker-v4.0';
 const ASSETS = [
     './',
     './index.html',
