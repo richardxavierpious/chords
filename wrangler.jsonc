@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "chord-tracker",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-23",
+  "cache": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  }
+}
+

@@ -146,7 +146,13 @@
                             <button type="submit" class="finder-submit-btn" aria-label="Search"><i class="fa-solid fa-arrow-right"></i></button>
                         </div>
                     </form>
+                    <div id="finderSourceFilters" class="finder-source-pills" role="tablist" aria-label="Chord sources">
+                        <button type="button" class="source-pill active" data-source="all">All</button>
+                        <button type="button" class="source-pill" data-source="ug">Ultimate Guitar</button>
+                        <button type="button" class="source-pill" data-source="cifraclub">Cifra Club</button>
+                    </div>
                 </div>
+                <div id="finderErrors" class="finder-errors hidden"></div>
                 <div id="finderLoading" class="finder-loading hidden">
                     <div class="spinner"></div>
                     <p>Searching for chords...</p>

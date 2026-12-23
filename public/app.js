@@ -15,9 +15,14 @@ let currentTranspose = 0;
 let activeSetlistId = null; // When viewing a setlist detail or playing through it
 let currentSongIndex = -1; // Index of the current song within the active setlist
 let finderAbortController = null; // For cancelling in-flight searches
+let selectedFinderSource = 'all';
+const finderChartCache = new Map(); // Cache fetched charts by "source:url"
 
-// CORS Proxy for cross-origin API requests
-const CORS_PROXY = 'https://corsproxy.io/?url=';
+const SOURCE_LABELS = {
+    songsterr: 'Songsterr',
+    ug: 'Ultimate Guitar',
+    cifraclub: 'Cifra Club'
+};
 
 const storageKeySongs = 'chordTracker_songs';
 const storageKeySetlists = 'chordTracker_setlists';
@@ -95,6 +100,8 @@ const viewerElements = {
 const finderElements = {
     form: document.getElementById('finderForm'),
     input: document.getElementById('finderInput'),
+    sourceFilters: document.getElementById('finderSourceFilters'),
+    errors: document.getElementById('finderErrors'),
     loading: document.getElementById('finderLoading'),
     results: document.getElementById('finderResults'),
     empty: document.getElementById('finderEmpty'),
@@ -554,6 +561,19 @@ function setupEventListeners() {
         if (query) searchChords(query);
     });
 
+    finderElements.sourceFilters.addEventListener('click', (e) => {
+        const pill = e.target.closest('.source-pill');
+        if (!pill) return;
+        const source = pill.dataset.source;
+        if (source === selectedFinderSource) return;
+        selectedFinderSource = source;
+        finderElements.sourceFilters.querySelectorAll('.source-pill').forEach(btn => {
+            btn.classList.toggle('active', btn === pill);
+        });
+        const query = finderElements.input.value.trim();
+        if (query) searchChords(query);
+    });
+
     headerElements.addSongsToSetlistHeaderBtn.addEventListener('click', () => {
         navigateTo('setlistSelector', activeSetlistId);
     });
@@ -644,20 +664,61 @@ function shiftNote(note, amount) {
     return noteArray[newIndex];
 }
 
-function transposeChords(text, amount) {
-    if (amount === 0) return escapeHTML(text).replace(/\[(.*?)\]/g, '<span style="color: var(--text-secondary);">$1</span>');
+const CHORD_TOKEN_RE = /^([A-G][#b]?)((?:maj|min|m|M|aug|dim|sus|add|alt)?(?:[0-9]{1,2})?(?:[#b](?:5|9|11|13)|\([#b0-9,+mMaAdDiInNsSuUgGtT/]+\)|(?:maj|min|m|M|aug|dim|sus|add)[0-9]*)*(?:°|ø|∆|\+)?)(?:\/([A-G][#b]?))?$/;
+const CHORD_IGNORE_RE = /^(?:\|{1,2}|\/+|N\.C\.|NC|-+|\*+|\.+|~+|x\d+|\(\d+x\)|\(\s*\))$/i;
 
-    let tokens = text.split(/(\[.*?\])/);
-    for (let i = 0; i < tokens.length; i++) {
-        if (!tokens[i].startsWith('[')) {
-            tokens[i] = tokens[i].replace(/(^|[^a-zA-Z])([A-G][#b]?)([A-Za-z0-9\/]*)/g, (match, prefix, root, suffix) => {
-                let shiftedRoot = shiftNote(root, amount);
-                let shiftedSuffix = suffix.replace(/\/([A-G][#b]?)/g, (m, bass) => '/' + shiftNote(bass, amount));
-                return prefix + shiftedRoot + shiftedSuffix;
-            });
+function isChordLine(line) {
+    const stripped = line.replace(/\[[^\]]*\]/g, ' ').trim();
+    if (!stripped) return false;
+
+    const tokens = stripped.split(/\s+/);
+    let chordCount = 0;
+    let otherCount = 0;
+
+    for (const raw of tokens) {
+        const token = raw.replace(/^[([]+|[)\],.;:]+$/g, '');
+        if (!token || CHORD_IGNORE_RE.test(raw) || CHORD_IGNORE_RE.test(token)) continue;
+        if (CHORD_TOKEN_RE.test(token)) {
+            chordCount++;
+        } else {
+            otherCount++;
         }
     }
-    return escapeHTML(tokens.join('')).replace(/\[(.*?)\]/g, '<span style="color: var(--text-secondary);">$1</span>');
+
+    if (chordCount === 0) return false;
+    return chordCount / (chordCount + otherCount) >= 0.7;
+}
+
+function transposeChordLine(line, amount) {
+    return line
+        .split(/(\[[^\]]*\])/)
+        .map(part => {
+            if (part.startsWith('[') && part.endsWith(']')) return part;
+            return part.replace(/\S+/g, token => {
+                const match = token.match(/^([(]*)(.*?)([),.;:]*)$/);
+                if (!match) return token;
+                const [, lead, core, trail] = match;
+                const cm = core.match(CHORD_TOKEN_RE);
+                if (!cm) return token;
+                const [, root, quality, bass] = cm;
+                const shiftedRoot = shiftNote(root, amount);
+                const shiftedBass = bass ? '/' + shiftNote(bass, amount) : '';
+                return lead + shiftedRoot + quality + shiftedBass + trail;
+            });
+        })
+        .join('');
+}
+
+function transposeChords(text, amount) {
+    const processed = (text || '')
+        .split('\n')
+        .map(line => (amount !== 0 && isChordLine(line) ? transposeChordLine(line, amount) : line))
+        .join('\n');
+
+    return escapeHTML(processed).replace(
+        /\[([^\]]+)\]/g,
+        '<span style="color: var(--text-secondary);">[$1]</span>'
+    );
 }
 
 // Action Sheet
@@ -673,12 +734,68 @@ function hideActionSheet() {
 function openFinder() {
     finderElements.input.value = '';
     finderElements.results.innerHTML = '';
+    finderElements.errors.classList.add('hidden');
+    finderElements.errors.innerHTML = '';
     finderElements.loading.classList.add('hidden');
     finderElements.empty.classList.remove('hidden');
     finderElements.emptyTitle.textContent = 'Find chords for any song';
     finderElements.emptyText.textContent = 'Type a song name or artist above to search.';
     navigateTo('finder');
     setTimeout(() => finderElements.input.focus(), 350);
+}
+
+function formatVotes(votes) {
+    if (votes >= 1000) return `${(votes / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return String(votes);
+}
+
+function buildMetaBadgesHTML(item) {
+    const sourceLabel = SOURCE_LABELS[item.source] || item.source;
+    const badges = [
+        `<span class="meta-badge meta-badge-source-${escapeHTML(item.source)}">${escapeHTML(sourceLabel)}</span>`
+    ];
+    if (item.rating != null) {
+        const votesText = item.votes != null ? ` (${formatVotes(item.votes)})` : '';
+        badges.push(`<span class="meta-badge"><i class="fa-solid fa-star"></i> ${escapeHTML(String(item.rating))}${escapeHTML(votesText)}</span>`);
+    }
+    if (item.key) {
+        badges.push(`<span class="meta-badge">Key ${escapeHTML(item.key)}</span>`);
+    }
+    if (item.capo != null) {
+        badges.push(`<span class="meta-badge">Capo ${escapeHTML(String(item.capo))}</span>`);
+    }
+    if (item.version != null) {
+        badges.push(`<span class="meta-badge">v${escapeHTML(String(item.version))}</span>`);
+    }
+    return badges.join('');
+}
+
+function renderFinderPartialErrors(errors) {
+    const entries = Object.entries(errors || {});
+    if (entries.length === 0) {
+        finderElements.errors.classList.add('hidden');
+        finderElements.errors.innerHTML = '';
+        return;
+    }
+    const details = entries
+        .map(([src, msg]) => `${escapeHTML(SOURCE_LABELS[src] || src)}: ${escapeHTML(String(msg))}`)
+        .join(' · ');
+    finderElements.errors.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i><span>Some sources failed — ${details}</span>`;
+    finderElements.errors.classList.remove('hidden');
+}
+
+async function fetchChordChart(source, url) {
+    const cacheKey = `${source}:${url}`;
+    if (finderChartCache.has(cacheKey)) {
+        return finderChartCache.get(cacheKey);
+    }
+    const res = await fetch(`/api/fetch?source=${encodeURIComponent(source)}&url=${encodeURIComponent(url)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    finderChartCache.set(cacheKey, data);
+    return data;
 }
 
 async function searchChords(query) {
@@ -689,29 +806,38 @@ async function searchChords(query) {
     // Show loading, hide others
     finderElements.loading.classList.remove('hidden');
     finderElements.results.innerHTML = '';
+    finderElements.errors.classList.add('hidden');
     finderElements.empty.classList.add('hidden');
 
     try {
-        const apiUrl = `https://www.songsterr.com/api/songs?pattern=${encodeURIComponent(query)}`;
-        const response = await fetch(CORS_PROXY + encodeURIComponent(apiUrl), {
-            signal: finderAbortController.signal
-        });
+        const sourcesParam = selectedFinderSource === 'all' ? 'ug,cifraclub' : selectedFinderSource;
+        const response = await fetch(
+            `/api/search?q=${encodeURIComponent(query)}&sources=${encodeURIComponent(sourcesParam)}`,
+            { signal: finderAbortController.signal }
+        );
 
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
 
-        const data = await response.json();
         finderElements.loading.classList.add('hidden');
 
-        // Filter to only songs that have chords
-        const withChords = data.filter(s => s.hasChords === true);
+        const results = Array.isArray(data.results) ? data.results : [];
+        const errors = data.errors || {};
 
-        if (!withChords || withChords.length === 0) {
-            renderFinderError('No results found', `No chords found for "${escapeHTML(query)}". Try a different search term.`);
+        if (results.length === 0) {
+            if (Object.keys(errors).length > 0) {
+                const msg = Object.entries(errors)
+                    .map(([src, err]) => `${SOURCE_LABELS[src] || src}: ${err}`)
+                    .join(' · ');
+                renderFinderError('Search failed', msg);
+            } else {
+                renderFinderError('No results found', `No chords found for "${escapeHTML(query)}". Try a different search term.`);
+            }
             return;
         }
 
-        // Limit to top 15 results
-        renderFinderResults(withChords.slice(0, 15));
+        renderFinderPartialErrors(errors);
+        renderFinderResults(results, query);
     } catch (err) {
         finderElements.loading.classList.add('hidden');
         if (err.name === 'AbortError') return; // User cancelled, ignore
@@ -721,161 +847,115 @@ async function searchChords(query) {
     }
 }
 
-function renderFinderResults(results) {
+function renderFinderResults(results, query = '') {
     finderElements.results.innerHTML = '';
     finderElements.empty.classList.add('hidden');
 
     results.forEach(result => {
         const title = result.title || 'Unknown Title';
         const artist = result.artist || 'Unknown Artist';
-        const songId = result.songId;
-
-        // Build Songsterr chords URL
-        const slug = `${artist}-${title}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-        const songsterrUrl = `https://www.songsterr.com/a/wsa/${slug}-chords-s${songId}`;
+        const source = result.source;
+        const url = result.url;
 
         const card = document.createElement('div');
         card.className = 'finder-result-card';
         card.innerHTML = `
             <div class="finder-result-title">${escapeHTML(title)}</div>
             <div class="finder-result-artist">${escapeHTML(artist)}</div>
+            <div class="finder-result-meta">${buildMetaBadgesHTML(result)}</div>
             <div class="finder-result-actions">
-                <button class="finder-btn finder-btn-secondary" data-url="${escapeHTML(songsterrUrl)}">
-                    <i class="fa-solid fa-external-link-alt"></i> View Source
+                <button type="button" class="finder-btn finder-btn-secondary finder-preview-btn">
+                    <i class="fa-solid fa-eye"></i> Preview
                 </button>
-                <button class="finder-btn finder-btn-primary" data-title="${escapeHTML(title)}" data-artist="${escapeHTML(artist)}" data-url="${escapeHTML(songsterrUrl)}">
+                <button type="button" class="finder-btn finder-btn-primary finder-use-btn">
                     <i class="fa-solid fa-download"></i> Use This
                 </button>
+                <button type="button" class="finder-btn finder-btn-secondary finder-btn-icon finder-source-btn" aria-label="View Source">
+                    <i class="fa-solid fa-external-link-alt"></i>
+                </button>
             </div>
+            <div class="finder-preview-drawer hidden"></div>
         `;
 
-        // Wire up "View Source"
-        card.querySelector('.finder-btn-secondary').addEventListener('click', (e) => {
+        const metaEl = card.querySelector('.finder-result-meta');
+        const previewBtn = card.querySelector('.finder-preview-btn');
+        const useBtn = card.querySelector('.finder-use-btn');
+        const sourceBtn = card.querySelector('.finder-source-btn');
+        const drawer = card.querySelector('.finder-preview-drawer');
+
+        sourceBtn.addEventListener('click', (e) => {
             e.stopPropagation();
-            window.open(e.currentTarget.dataset.url, '_blank');
+            window.open(url, '_blank', 'noopener,noreferrer');
         });
 
-        // Wire up "Use This" — fetch chords from source and pre-fill editor
-        card.querySelector('.finder-btn-primary').addEventListener('click', async (e) => {
+        previewBtn.addEventListener('click', async (e) => {
             e.stopPropagation();
-            const btn = e.currentTarget;
-            const originalHTML = btn.innerHTML;
-            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading...';
-            btn.disabled = true;
+            const isOpen = !drawer.classList.contains('hidden');
+            if (isOpen) {
+                drawer.classList.add('hidden');
+                previewBtn.innerHTML = '<i class="fa-solid fa-eye"></i> Preview';
+                return;
+            }
+
+            drawer.classList.remove('hidden');
+            previewBtn.innerHTML = '<i class="fa-solid fa-eye-slash"></i> Hide';
+
+            if (drawer.dataset.loaded === 'true') return;
+
+            drawer.innerHTML = '<div class="finder-preview-status"><i class="fa-solid fa-spinner fa-spin"></i> Loading preview...</div>';
+            try {
+                const chart = await fetchChordChart(source, url);
+                if (chart.key && !result.key) result.key = chart.key;
+                if (chart.capo != null && result.capo == null) result.capo = chart.capo;
+                metaEl.innerHTML = buildMetaBadgesHTML(result);
+
+                drawer.innerHTML = `<pre class="finder-preview-content">${escapeHTML(chart.chords)}</pre>`;
+                drawer.dataset.loaded = 'true';
+            } catch (err) {
+                console.error('Failed to preview chords:', err);
+                drawer.innerHTML = `<div class="finder-preview-status">Preview failed: ${escapeHTML(err.message)}</div>`;
+            }
+        });
+
+        useBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            const originalHTML = useBtn.innerHTML;
+            const cacheKey = `${source}:${url}`;
+            if (!finderChartCache.has(cacheKey)) {
+                useBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading...';
+                useBtn.disabled = true;
+            }
 
             try {
-                const chordText = await fetchChordsFromPage(btn.dataset.url);
-                
-                // Pre-fill editor
+                const chart = await fetchChordChart(source, url);
                 editorElements.id.value = '';
-                editorElements.title.value = btn.dataset.title;
-                editorElements.artist.value = btn.dataset.artist;
-                editorElements.chords.value = chordText;
+                editorElements.title.value = chart.title || title;
+                editorElements.artist.value = chart.artist || artist;
+                editorElements.chords.value = chart.chords;
                 editorElements.actions.classList.add('hidden');
                 navigateTo('editor', null);
             } catch (err) {
                 console.error('Failed to fetch chords:', err);
-                btn.innerHTML = '<i class="fa-solid fa-xmark"></i> Failed';
+                useBtn.innerHTML = '<i class="fa-solid fa-xmark"></i> Failed';
                 setTimeout(() => {
-                    btn.innerHTML = originalHTML;
-                    btn.disabled = false;
+                    useBtn.innerHTML = originalHTML;
+                    useBtn.disabled = false;
                 }, 2000);
             }
         });
 
         finderElements.results.appendChild(card);
     });
-}
 
-async function fetchChordsFromPage(url) {
-    const response = await fetch(CORS_PROXY + encodeURIComponent(url));
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    
-    const html = await response.text();
-    
-    // Parse the HTML
-    const parser = new DOMParser();
-    const doc = parser.parseFromString(html, 'text/html');
-    
-    // Find the chords section
-    const chordsSection = doc.querySelector('#chords') || doc.querySelector('[class*="chords"]') || doc.querySelector('section[role="main"]');
-    if (!chordsSection) throw new Error('Could not find chords section');
-    
-    let output = '';
-    
-    // Walk through the section headers (h2) and chord lines (p)
-    const elements = chordsSection.querySelectorAll('h2, p');
-    
-    for (const el of elements) {
-        if (el.tagName === 'H2') {
-            // Section header: [Intro], [Verse], [Chorus], etc.
-            const sectionName = el.textContent.trim();
-            if (sectionName) {
-                if (output) output += '\n';
-                output += `[${sectionName}]\n`;
-            }
-        } else if (el.tagName === 'P') {
-            // Chord/lyrics line
-            let line = '';
-            const blocks = el.querySelectorAll('[class*="block"]');
-            
-            if (blocks.length === 0) continue;
-            
-            // Check if this is a chords-only line (plainLine) or a chord+lyrics line
-            const isPlainLine = el.className && el.className.includes('plainLine');
-            
-            if (isPlainLine) {
-                // Chords-only line (like intro patterns)
-                const chords = [];
-                for (const block of blocks) {
-                    const chordLabel = block.querySelector('[data-chord]');
-                    if (chordLabel) {
-                        chords.push(chordLabel.getAttribute('data-chord'));
-                    }
-                }
-                if (chords.length > 0) {
-                    line = chords.join('  ');
-                }
-            } else {
-                // Line with chords above lyrics
-                let chordLine = '';
-                let lyricLine = '';
-                
-                for (const block of blocks) {
-                    const chordLabel = block.querySelector('[data-chord]');
-                    const textSpan = block.querySelector('[class*="text"]');
-                    const noiseSpan = block.querySelector('[class*="noise"]');
-                    
-                    const lyricText = textSpan ? textSpan.textContent : (noiseSpan ? noiseSpan.textContent : '');
-                    
-                    if (chordLabel) {
-                        const chord = chordLabel.getAttribute('data-chord');
-                        // Pad chord line to align with lyrics position
-                        while (chordLine.length < lyricLine.length) chordLine += ' ';
-                        chordLine += chord;
-                        lyricLine += lyricText;
-                    } else {
-                        // Text-only block (continuation from previous line)
-                        lyricLine += lyricText;
-                    }
-                }
-                
-                chordLine = chordLine.trimEnd();
-                lyricLine = lyricLine.trimEnd();
-                
-                if (chordLine) line += chordLine + '\n';
-                if (lyricLine) line += lyricLine;
-            }
-            
-            line = line.trimEnd();
-            if (line) output += line + '\n';
-        }
+    if (query) {
+        const songsterrLink = document.createElement('a');
+        songsterrLink.className = 'finder-songsterr-link';
+        songsterrLink.href = `https://www.songsterr.com/?pattern=${encodeURIComponent(query)}`;
+        songsterrLink.target = '_blank';
+        songsterrLink.rel = 'noopener noreferrer';
+        songsterrLink.innerHTML = 'Open on Songsterr <i class="fa-solid fa-arrow-up-right-from-square"></i>';
+        finderElements.results.appendChild(songsterrLink);
     }
-    
-    output = output.trim();
-    if (!output) throw new Error('No chord content extracted');
-    
-    return output;
 }
 
 function renderFinderError(title, message) {

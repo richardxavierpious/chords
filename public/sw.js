@@ -1,4 +1,4 @@
-const CACHE_NAME = 'chord-tracker-v2.1';
+const CACHE_NAME = 'chord-tracker-v3.0';
 const ASSETS = [
     './',
     './index.html',
@@ -38,6 +38,12 @@ self.addEventListener('activate', event => {
 
 
 self.addEventListener('fetch', event => {
+    const requestUrl = new URL(event.request.url);
+    if (requestUrl.pathname.startsWith('/api/')) {
+        event.respondWith(fetch(event.request));
+        return;
+    }
+
     event.respondWith(
         caches.match(event.request)
             .then(response => {
